@@ -1,4 +1,8 @@
 import { defineConfig } from 'vitest/config';
+
 export default defineConfig({
-  test: { include: ['domain/**/*.test.ts'], environment: 'node' },
+  test: {
+    environment: 'node',
+    include: ['src/**/*.test.ts'],
+  },
 });
