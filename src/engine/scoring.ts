@@ -2,7 +2,7 @@ import type { Candle } from './market';
 import { mulberry32 } from './market';
 import { manualClose, step, startReplay, type Plan, type Replay } from './replay';
 import { plannedLoss } from './sizing';
-import { buy, close, initialPlayer, type ExitReason } from './trading';
+import { buy, close, initialPlayer, type ExitReason, type Side } from './trading';
 import { applyPrice } from './trading';
 import { waypoints } from './replay';
 
@@ -40,6 +40,7 @@ export function planPoints(
   limit: number | undefined,
   candles: Candle[],
   fillBar: number,
+  side: Side = 'long',
 ): number {
   let points = 0;
   const risk = Math.abs(entry - stop);
@@ -50,16 +51,23 @@ export function planPoints(
   else if (rr >= 1) points += 3;
   if (entryKind === 'limit' && limit !== undefined && fillBar > 0) {
     const last = candles[fillBar - 1].close;
-    const pullback = (last - limit) / last;
+    const pullback = side === 'short' ? (limit - last) / last : (last - limit) / last;
     points += pullback >= 0.001 && pullback <= 0.02 ? 8 : 4;
   } else {
     points += 4;
   }
   const from = Math.max(0, fillBar - 8);
   const lookback = candles.slice(from, Math.max(from + 1, fillBar));
-  const swing = Math.min(...lookback.map((candle) => candle.low));
-  if (stop < swing) points += 7;
-  else if (lookback.length && stop < lookback[lookback.length - 1].close) points += 3;
+  const swing =
+    side === 'short'
+      ? Math.max(...lookback.map((candle) => candle.high))
+      : Math.min(...lookback.map((candle) => candle.low));
+  const beyond = side === 'short' ? stop > swing : stop < swing;
+  const rightSide =
+    lookback.length > 0 &&
+    (side === 'short' ? stop > lookback[lookback.length - 1].close : stop < lookback[lookback.length - 1].close);
+  if (beyond) points += 7;
+  else if (rightSide) points += 3;
   return Math.min(25, points);
 }
 
@@ -131,6 +139,75 @@ function simulateRandom(
   return trade.pnl / risk;
 }
 
+function simulateRandomShort(
+  candles: Candle[],
+  entryBar: number,
+  quantity: number,
+  stopDist: number,
+  targetDist: number,
+): number | null {
+  const entryMid = candles[entryBar].open;
+  const stop = Math.round(entryMid + stopDist);
+  const target = Math.round(entryMid - targetDist);
+  if (target <= 0 || stop <= entryMid || target >= entryMid) return null;
+  let player;
+  try {
+    player = buy(
+      initialPlayer('random', 'M1', 0),
+      quantity,
+      entryMid,
+      entryBar,
+      'r',
+      'short',
+      1,
+      '',
+      stop,
+      target,
+    );
+  } catch {
+    return null;
+  }
+  const first = waypoints(candles[entryBar]).slice(1);
+  for (const price of first) {
+    if (!player.position) break;
+    player = applyPrice(player, price);
+  }
+  for (let bar = entryBar + 1; bar < candles.length && player.position; bar++) {
+    for (const price of waypoints(candles[bar])) {
+      if (!player.position) break;
+      player = applyPrice(player, price);
+    }
+  }
+  if (player.position) {
+    player = close(player, candles[candles.length - 1].close, candles.length, false, 'manual');
+  }
+  const trade = player.trades[0];
+  const risk = plannedLoss(quantity, trade.entry, stop, 'short');
+  if (risk <= 0) return 0;
+  return trade.pnl / risk;
+}
+
+export function randomShortRs(
+  candles: Candle[],
+  warmup: number,
+  quantity: number,
+  stopDist: number,
+  targetDist: number,
+  seed: number,
+  samples = 24,
+): number[] {
+  const rng = mulberry32(seed);
+  const last = Math.max(warmup, candles.length - 2);
+  const span = Math.max(1, last - warmup);
+  const out: number[] = [];
+  for (let i = 0; i < samples; i++) {
+    const bar = warmup + Math.floor(rng() * span);
+    const r = simulateRandomShort(candles, bar, quantity, stopDist, targetDist);
+    if (r !== null && Number.isFinite(r)) out.push(r);
+  }
+  return out;
+}
+
 export function randomRs(
   candles: Candle[],
   warmup: number,
@@ -173,19 +250,19 @@ export function scoreClosedTrade(input: {
     input.plan.limit,
     input.candles,
     input.fillBar,
+    input.plan.side,
   );
   const execution = executionPoints(input.exitReason, input.pnl, input.holdBars);
   const review = reviewPoints(input.exitReason, input.choice);
-  const riskCash = plannedLoss(input.plan.quantity, input.entryFill, input.plan.stop, 'long');
+  const side = input.plan.side;
+  const riskCash = plannedLoss(input.plan.quantity, input.entryFill, input.plan.stop, side);
   const rMultiple = riskCash > 0 ? input.pnl / riskCash : 0;
-  const sample = randomRs(
-    input.candles,
-    input.warmup,
-    input.plan.quantity,
-    input.entryFill - input.plan.stop,
-    input.plan.target - input.entryFill,
-    input.seed,
-  );
+  const stopDist = Math.abs(input.entryFill - input.plan.stop);
+  const targetDist = Math.abs(input.plan.target - input.entryFill);
+  const sample =
+    side === 'short'
+      ? randomShortRs(input.candles, input.warmup, input.plan.quantity, stopDist, targetDist, input.seed)
+      : randomRs(input.candles, input.warmup, input.plan.quantity, stopDist, targetDist, input.seed);
   const outcome = outcomePoints(rMultiple, sample);
   return {
     risk,

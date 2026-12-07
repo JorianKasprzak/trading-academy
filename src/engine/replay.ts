@@ -1,10 +1,10 @@
 import type { Candle } from './market';
-import { applyPrice, buy, close, initialPlayer, type Player } from './trading';
+import { applyPrice, buy, close, initialPlayer, type Player, type Side } from './trading';
 
 export type RiskPercent = 0.5 | 1 | 2;
 
 export type Plan = {
-  side: 'long';
+  side: Side;
   entryKind: 'market' | 'limit';
   limit?: number;
   stop: number;
@@ -49,8 +49,8 @@ function walk(player: Player, prices: number[]): Player {
   return next;
 }
 
-function limitTouched(path: number[], limit: number): boolean {
-  return path.some((price) => price <= limit);
+function limitTouched(path: number[], limit: number, side: Side): boolean {
+  return path.some((price) => (side === 'short' ? price >= limit : price <= limit));
 }
 
 export function step(replay: Replay, candles: Candle[], plan: Plan, warmup: number): Replay {
@@ -75,7 +75,7 @@ export function step(replay: Replay, candles: Candle[], plan: Plan, warmup: numb
           candle.open,
           replay.bar + 1,
           'trade',
-          'long',
+          plan.side,
           1,
           '',
           plan.stop,
@@ -94,8 +94,14 @@ export function step(replay: Replay, candles: Candle[], plan: Plan, warmup: numb
               : 'De markt opende voorbij je stop.',
         };
       }
-    } else if (plan.entryKind === 'limit' && plan.limit !== undefined && limitTouched(path, plan.limit)) {
-      const hitAt = path.findIndex((price) => price <= plan.limit!);
+    } else if (
+      plan.entryKind === 'limit' &&
+      plan.limit !== undefined &&
+      limitTouched(path, plan.limit, plan.side)
+    ) {
+      const hitAt = path.findIndex((price) =>
+        plan.side === 'short' ? price >= plan.limit! : price <= plan.limit!,
+      );
       try {
         player = buy(
           player,
@@ -103,7 +109,7 @@ export function step(replay: Replay, candles: Candle[], plan: Plan, warmup: numb
           plan.limit,
           replay.bar + 1,
           'trade',
-          'long',
+          plan.side,
           1,
           '',
           plan.stop,

@@ -14,11 +14,16 @@ export function HomeView({
   return (
     <div className="home">
       <section className="hero">
-        <p className="kicker">Bitcoin spot · simulatie</p>
+        <p className="kicker">Bitcoin · simulatie</p>
         <h1>Leer traden door het te doen.</h1>
         <p className="lead">
-          Elke ronde duurt een paar minuten. Eerst een plan met stop en size, dan de candles, dan een review.
-          Geen XP voor extra trades.
+          De Trading Floor is de simulator: long en short, stops op de grafiek, je eigen positie. Drills en
+          scenario&apos;s gebeuren daarin. Eerst een plan, dan de candles, dan een review.
+        </p>
+        <p>
+          <a className="floor-link" href="#/floor">
+            Open de Trading Floor
+          </a>
         </p>
         <p className="meta">
           {drillsDone}/5 drills · {scenariosDone}/12 scenario&apos;s gehaald

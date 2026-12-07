@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { marketData } from './market';
-import { SCENARIOS, presentScenario } from '../content/scenarios';
+import { presentScenario, scenarioTask, SCENARIOS } from '../content/scenarios';
 import {
   executionPoints,
   median,
@@ -62,6 +62,20 @@ describe('scoring', () => {
     expect(median([1, 3, 2])).toBe(2);
   });
 
+  it('gives plan points when a short stop sits above the swing high', () => {
+    const candles: Candle[] = Array.from({ length: 6 }, (_, time) => ({
+      time,
+      open: 1_000_000,
+      high: 1_030_000,
+      low: 970_000,
+      close: 1_000_000,
+      volume: 1,
+    }));
+    const above = planPoints(1_000_000, 1_050_000, 900_000, 'market', undefined, candles, 5, 'short');
+    const inside = planPoints(1_000_000, 1_010_000, 900_000, 'market', undefined, candles, 5, 'short');
+    expect(above).toBeGreaterThan(inside);
+  });
+
   it('does not leak hidden dates into the visible scenario', () => {
     const visible = presentScenario(SCENARIOS[0]);
     const blob = JSON.stringify(visible);
@@ -69,5 +83,13 @@ describe('scoring', () => {
     expect(blob).not.toContain('hiddenStart');
     expect(visible.candles.length).toBeGreaterThan(visible.warmup);
     expect(marketData.load(SCENARIOS[0])).toEqual(visible.candles);
+  });
+
+  it('states direction, entry and goal, including one short', () => {
+    const short = SCENARIOS.find((scenario) => scenario.id === 'btc-10');
+    expect(short?.side).toBe('short');
+    expect(scenarioTask(short!, 4_900_000, (cents) => `$${cents}`)).toMatch(/SHORT/);
+    expect(scenarioTask(short!, 4_900_000, (cents) => `$${cents}`)).toMatch(/BOVEN/);
+    expect(scenarioTask(SCENARIOS[0], 4_900_000, (cents) => `$${cents}`)).toMatch(/LONG/);
   });
 });

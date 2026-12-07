@@ -24,6 +24,8 @@ export type Position = {
   stopLoss?: number;
   takeProfit?: number;
   equityAtEntry: number;
+  /** Optional journal line, copied onto the closed trade. */
+  plan?: string;
 };
 
 export type Trade = Position & {
@@ -33,6 +35,7 @@ export type Trade = Position & {
   exitTick: number;
   exitReason: ExitReason;
   xp: number;
+  note?: string;
 };
 
 export type Player = {
@@ -155,6 +158,7 @@ export function buy(
       leverage,
       margin,
       checkedTick: tick,
+      plan: plan.trim(),
     },
   };
 }
@@ -268,4 +272,50 @@ export function applyPrice(p: Player, price: number): Player {
   if (!p.position) return p;
   const tick = (p.position.checkedTick ?? p.position.tick) + 1;
   return settle(p, tick, () => price);
+}
+
+/** Isolated maintenance: position equity at or under 5% of notional. Spot 1× longs do not liquidate. */
+export function maintenanceBreached(pos: Position, price: number): boolean {
+  if (pos.side !== 'short' && (pos.leverage ?? 1) <= 1) return false;
+  const gross =
+    (value(pos.quantity, price) - pos.cost) * (pos.side === 'short' ? -1 : 1);
+  const margin = pos.margin ?? pos.cost;
+  return margin + gross <= Math.ceil(pos.cost * 0.05);
+}
+
+/**
+ * Price at which isolated margin liquidates, using the same test as `settle`.
+ * Long: the highest breached price. Short: the lowest. Null when the side cannot liquidate.
+ */
+export function liquidationPrice(pos: Position): number | null {
+  if (pos.side !== 'short' && (pos.leverage ?? 1) <= 1) return null;
+  if (pos.side === 'short') {
+    let high = Math.max(pos.entry + 1, Math.ceil(pos.entry * 1.05));
+    while (!maintenanceBreached(pos, high) && high < 1_000_000_000) {
+      high = Math.min(1_000_000_000, high * 2);
+    }
+    if (!maintenanceBreached(pos, high)) return null;
+    let low = pos.entry;
+    let answer = high;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      if (maintenanceBreached(pos, mid)) {
+        answer = mid;
+        high = mid - 1;
+      } else low = mid + 1;
+    }
+    return answer;
+  }
+  if (!maintenanceBreached(pos, 1)) return null;
+  let low = 1;
+  let high = Math.max(1, pos.entry);
+  let answer = 1;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    if (maintenanceBreached(pos, mid)) {
+      answer = mid;
+      low = mid + 1;
+    } else high = mid - 1;
+  }
+  return answer;
 }
