@@ -1,6 +1,6 @@
 # Trading Academy
 
-A client-only trading school for Bitcoin spot. You plan a trade, replay candles, and get a score. Nothing here sends an order or talks to an exchange.
+A client-only trading school. The Trading Floor is a BTC simulator: long and short, market and limit orders, isolated leverage, stops and targets on the chart. Drills and scenarios run inside that simulator. Nothing here sends an order or talks to an exchange.
 
 Educational simulation. Not financial advice.
 
@@ -29,6 +29,6 @@ The dev server and the production build use base path `/trading-academy/` (GitHu
 
 `.github/workflows/pages.yml` runs the unit tests, builds, and deploys `dist/` with `upload-pages-artifact` and `deploy-pages` on pushes to `main`.
 
-## M1 scope
+## Scope
 
-BTC spot, drills S1–S5, 12 scenarios. Dutch interface, English trading terms. Scoring is 100 points per trade (risk 30, plan 25, execution 15, review 15, outcome 15). Outcome is compared with random entries that use the same stop distance and size. There is no XP for the number of trades.
+Trading Floor on seeded BTC-like candles, drills S1–S5, 12 scenarios. Dutch interface, English trading terms. Scenarios still require a plan ticket before the fill and score 100 points (risk 30, plan 25, execution 15, review 15, outcome 15). Outcome is compared with random entries that use the same stop distance and size. There is no XP for the number of trades. State stays in `localStorage`.

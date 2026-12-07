@@ -20,6 +20,13 @@ export function formatR(value: number): string {
   return `${sign}${Math.abs(value).toFixed(2)} R`;
 }
 
+export function parseBtc(text: string): number {
+  const normalized = text.trim().replace(/\s/g, '').replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(normalized)) return 0;
+  const sats = Math.round(Number(normalized) * 1e8);
+  return Number.isSafeInteger(sats) ? sats : 0;
+}
+
 export function dollarsToCents(text: string): number | null {
   const normalized = text.trim().replace(/\s/g, '').replace(',', '.');
   if (!/^\d+(\.\d{1,2})?$/.test(normalized)) return null;

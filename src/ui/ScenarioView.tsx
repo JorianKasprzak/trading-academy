@@ -1,12 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { presentScenario, scenarioById, SCENARIOS } from '../content/scenarios';
-import { account, STARTING_CASH } from '../engine/trading';
-import { plannedLoss, riskQuantity } from '../engine/sizing';
+import { dutchError } from '../copy';
+import { presentScenario, scenarioById, scenarioTask, SCENARIOS } from '../content/scenarios';
+import { account, STARTING_CASH, updateProtection } from '../engine/trading';
+import { plannedLoss } from '../engine/sizing';
 import { manualClose, startReplay, step, type Plan, type Replay, type RiskPercent } from '../engine/replay';
+import {
+  addDrawing,
+  clearDrawings,
+  undoDrawing,
+  writeJournal,
+  type Book,
+  type Drawing,
+  type DrawingPoint,
+} from '../engine/session';
 import { coachText, scoreClosedTrade } from '../engine/scoring';
-import { dollarsToCents, formatBtc, formatR, formatUsd } from '../format';
+import { formatR, formatUsd } from '../format';
 import { markScenario, PASS_SCORE, scenarioUnlocked, type Progress } from '../progress';
-import { CandleChart } from './CandleChart';
+import { CandleChart, type ChartTool } from './CandleChart';
+import { DrawingBar } from './FloorView';
+import { positionLines } from './lines';
+import { AccountStrip, BookPanels } from './Panels';
+import { OrderTicket, type TicketDraft } from './Ticket';
 
 export function ScenarioView({
   id,
@@ -50,35 +64,19 @@ function ScenarioSession({
   const scenario = scenarioById(id)!;
   const visible = useMemo(() => presentScenario(scenario), [scenario]);
   const lastClose = visible.candles[visible.warmup - 1].close;
-  const [entryKind, setEntryKind] = useState<'market' | 'limit'>('market');
-  const [limitText, setLimitText] = useState('');
-  const [stopText, setStopText] = useState('');
-  const [targetText, setTargetText] = useState('');
-  const [riskPercent, setRiskPercent] = useState<RiskPercent>(1);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [replay, setReplay] = useState<Replay>(() => startReplay(visible.warmup));
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<1 | 2 | 4>(1);
   const [choice, setChoice] = useState<'stop' | 'target' | 'entry' | null>(null);
   const [saved, setSaved] = useState(false);
-
-  const limitCents = dollarsToCents(limitText);
-  const stopCents = dollarsToCents(stopText);
-  const targetCents = dollarsToCents(targetText);
-  const reference = entryKind === 'limit' && limitCents ? limitCents : lastClose;
-  const quantity =
-    stopCents && stopCents < reference
-      ? riskQuantity(STARTING_CASH, reference, 'long', 1, stopCents, riskPercent)
-      : 0;
-
-  const message = planIssue({
-    entryKind,
-    limitCents,
-    stopCents,
-    targetCents,
-    reference,
-    quantity,
-  });
+  const [draft, setDraft] = useState<TicketDraft | null>(null);
+  const [pin, setPin] = useState<{ nonce: number; stop?: number; target?: number }>({ nonce: 0 });
+  const [tool, setTool] = useState<ChartTool>('cursor');
+  const [draftPoint, setDraftPoint] = useState<DrawingPoint | null>(null);
+  const [drawings, setDrawings] = useState<Drawing[]>([]);
+  const [equity, setEquity] = useState<number[]>([STARTING_CASH]);
+  const [error, setError] = useState<string | null>(null);
 
   const stepOnce = () => {
     if (!plan) return;
@@ -102,13 +100,21 @@ function ScenarioSession({
   const position = replay.player.position;
   const mark = shown[shown.length - 1]?.close ?? lastClose;
   const unrealized = position ? account(replay.player, mark).unrealized : 0;
-  const openRisk = position ? plannedLoss(position.quantity, position.entry, position.stopLoss ?? mark, 'long') : 0;
+  const openRisk = position?.stopLoss
+    ? plannedLoss(position.quantity, position.entry, position.stopLoss, position.side)
+    : 0;
   const trade = replay.player.trades[0];
   const review = replay.status === 'closed' || replay.status === 'missed';
+
+  useEffect(() => {
+    const next = account(replay.player, mark).equity;
+    setEquity((current) => (current[current.length - 1] === next ? current : [...current, next]));
+  }, [mark, replay.player, replay.bar]);
+
   const parts =
-    trade && choice
+    trade && choice && plan
       ? scoreClosedTrade({
-          plan: plan!,
+          plan,
           candles: visible.candles,
           warmup: visible.warmup,
           fillBar: replay.fillBar ?? trade.tick,
@@ -121,244 +127,291 @@ function ScenarioSession({
         })
       : null;
 
-  const submit = () => {
-    if (message || !stopCents || !targetCents) return;
-    const next: Plan = {
-      side: 'long',
-      entryKind,
-      limit: limitCents ?? undefined,
-      stop: stopCents,
-      target: targetCents,
-      riskPercent,
-      quantity,
-    };
-    setPlan(next);
-    setReplay({ ...startReplay(visible.warmup), status: 'live' });
+  const book: Book = {
+    bar: Math.max(visible.warmup - 1, replay.bar),
+    player: replay.player,
+    pending:
+      plan && replay.status === 'live' && !position && plan.entryKind === 'limit' && plan.limit
+        ? {
+            id: 'limit',
+            side: plan.side,
+            quantity: plan.quantity,
+            leverage: 1,
+            limit: plan.limit,
+            stopLoss: plan.stop,
+            takeProfit: plan.target,
+            plan: '',
+          }
+        : null,
+    drawings,
+    equity,
+    note: replay.note,
   };
 
-  const finish = () => {
-    if (!parts) return;
-    onProgress(
-      markScenario(progress, id, {
-        score: parts.total,
-        r: parts.rMultiple,
-        passed: parts.total >= PASS_SCORE,
-      }),
-    );
-    setSaved(true);
+  const drawBook = { ...book, drawings };
+
+  const onDrawPoint = (point: DrawingPoint) => {
+    try {
+      if (tool === 'horizontal') {
+        setDrawings(addDrawing(drawBook, { id: `d-${Date.now()}`, kind: 'horizontal', a: point }).drawings);
+      } else if (!draftPoint) setDraftPoint(point);
+      else {
+        setDrawings(addDrawing(drawBook, { id: `d-${Date.now()}`, kind: 'trend', a: draftPoint, b: point }).drawings);
+        setDraftPoint(null);
+      }
+      setError(null);
+    } catch (caught) {
+      setError(dutchError(caught));
+    }
+  };
+
+  const onLine = (id: string, cents: number) => {
+    if (!plan) {
+      setPin((current) => ({
+        nonce: current.nonce + 1,
+        stop: id === 'stop' ? cents : current.stop ?? draft?.stop,
+        target: id === 'target' ? cents : current.target ?? draft?.target,
+      }));
+      return;
+    }
+    if (position) {
+      try {
+        const stop = id === 'stop' ? cents : position.stopLoss;
+        const target = id === 'target' ? cents : position.takeProfit;
+        setReplay({ ...replay, player: updateProtection(replay.player, mark, replay.bar, stop, target) });
+        setError(null);
+      } catch (caught) {
+        setError(dutchError(caught));
+      }
+      return;
+    }
+    setPlan({
+      ...plan,
+      stop: id === 'stop' ? cents : plan.stop,
+      target: id === 'target' ? cents : plan.target,
+    });
   };
 
   const nextIndex = SCENARIOS.findIndex((item) => item.id === id) + 1;
   const next = SCENARIOS[nextIndex];
+  const task = scenarioTask(scenario, lastClose, formatUsd);
 
   return (
     <section className="stage">
-      <p className="kicker">Scenario</p>
+      <p className="kicker">Scenario · {scenario.side === 'short' ? 'SHORT' : 'LONG'}</p>
       <h1>{visible.title}</h1>
       <p className="lead">{visible.blurb}</p>
-      <p className="meta">
-        Laatste close{' '}
-        <strong data-testid="last-close" data-cents={mark}>
-          {formatUsd(mark)}
-        </strong>
-        {' · '}bar {Math.max(visible.warmup, replay.bar + 1)}/{visible.candles.length}
-        {' · '}equity {formatUsd(position ? account(replay.player, mark).equity : replay.player.cash)}
-      </p>
-      <CandleChart
-        candles={shown}
-        lines={[
-          { cents: plan?.stop ?? stopCents ?? undefined, color: '#d4775b', title: 'Stop' },
-          { cents: plan?.target ?? targetCents ?? undefined, color: '#8fbf7f', title: 'Target' },
-          { cents: position?.entry, color: '#e2a122', title: 'Entry' },
-        ]}
-      />
-      {!plan && (
-        <form
-          className="ticket"
-          onSubmit={(event) => {
-            event.preventDefault();
-            submit();
-          }}
-        >
-          <fieldset className="choices">
-            <legend>Richting</legend>
-            <label>
-              <input type="radio" name="side" checked onChange={() => undefined} /> Long
-            </label>
-            <label>
-              <input type="radio" name="side" disabled /> Short
-            </label>
-          </fieldset>
-          <p className="hint">Short komt later, bij perpetuals. Nu alleen spot long.</p>
-          <fieldset className="choices">
-            <legend>Entry</legend>
-            <label>
-              <input
-                type="radio"
-                name="entry"
-                checked={entryKind === 'market'}
-                onChange={() => setEntryKind('market')}
-              />
-              Market
-            </label>
-            <label>
-              <input
-                type="radio"
-                name="entry"
-                checked={entryKind === 'limit'}
-                onChange={() => setEntryKind('limit')}
-              />
-              Limit
-            </label>
-          </fieldset>
-          {entryKind === 'limit' && (
-            <label className="field">
-              Limit
-              <input value={limitText} onChange={(event) => setLimitText(event.target.value)} inputMode="decimal" />
-            </label>
-          )}
-          <label className="field">
-            Stop
-            <input aria-label="Stop" value={stopText} onChange={(event) => setStopText(event.target.value)} inputMode="decimal" />
-          </label>
-          <label className="field">
-            Target
-            <input aria-label="Target" value={targetText} onChange={(event) => setTargetText(event.target.value)} inputMode="decimal" />
-          </label>
-          <fieldset className="choices">
-            <legend>Risk</legend>
-            {([0.5, 1, 2] as const).map((value) => (
-              <label key={value}>
-                <input
-                  type="radio"
-                  name="risk"
-                  checked={riskPercent === value}
-                  onChange={() => setRiskPercent(value)}
-                />
-                {value}%
-              </label>
-            ))}
-          </fieldset>
-          <p className="meta">
-            Size <strong data-testid="size">{formatBtc(quantity)}</strong>
-            {stopCents && quantity > 0
-              ? ` · verlies bij stop ${formatUsd(plannedLoss(quantity, reference, stopCents, 'long'))}`
-              : ''}
+      <div className="desk">
+        <div className="desk-main">
+          <p className="task" data-testid="task">
+            {task}
           </p>
-          {message && <p className="hint">{message}</p>}
-          <button type="submit" disabled={message !== null}>
-            Plan vastleggen
-          </button>
-        </form>
-      )}
-      {plan && !review && (
-        <div className="transport">
-          <button type="button" onClick={() => setPlaying((value) => !value)}>
-            {playing ? 'Pauze' : 'Play'}
-          </button>
-          <button type="button" onClick={stepOnce}>
-            Stap
-          </button>
-          <fieldset className="choices">
-            <legend>Snelheid</legend>
-            {([1, 2, 4] as const).map((value) => (
-              <label key={value}>
-                <input type="radio" name="speed" checked={speed === value} onChange={() => setSpeed(value)} />
-                {value}×
-              </label>
-            ))}
-          </fieldset>
-          <button type="button" disabled={!position} onClick={() => setReplay((current) => manualClose(current, visible.candles))}>
-            Sluit handmatig
-          </button>
-          {position && (
-            <p className="meta">
-              Open {formatR(openRisk > 0 ? unrealized / openRisk : 0)} · unrealized {formatUsd(unrealized)}
-            </p>
-          )}
-        </div>
-      )}
-      {review && (
-        <div className="review">
-          <h2>Review</h2>
-          {trade ? (
-            <>
-              <p>
-                Exit {trade.exitReason.replace('_', ' ')} · pnl {formatUsd(trade.pnl)}
-                {parts ? ` · ${formatR(parts.rMultiple)}` : ''}
-              </p>
+          <AccountStrip book={book} price={mark} />
+          <DrawingBar
+            tool={tool}
+            count={drawings.length}
+            onTool={(nextTool) => {
+              setTool(nextTool);
+              setDraftPoint(null);
+            }}
+            onUndo={() => setDrawings(undoDrawing(drawBook).drawings)}
+            onClear={() => setDrawings(clearDrawings(drawBook).drawings)}
+          />
+          <CandleChart
+            candles={shown}
+            lines={
+              position
+                ? positionLines(position)
+                : [
+                    {
+                      id: 'stop',
+                      cents: plan?.stop ?? draft?.stop,
+                      color: '#d4775b',
+                      title: 'Stop',
+                      draggable: true,
+                    },
+                    {
+                      id: 'target',
+                      cents: plan?.target ?? draft?.target,
+                      color: '#8fbf7f',
+                      title: 'Target',
+                      draggable: true,
+                    },
+                  ]
+            }
+            drawings={drawings}
+            draft={draftPoint}
+            tool={tool}
+            onLineChange={onLine}
+            onDrawPoint={onDrawPoint}
+          />
+          <p className="meta">
+            Bar {shown.length}/{visible.candles.length}
+            {position ? ` · open ${formatR(openRisk > 0 ? unrealized / openRisk : 0)} · unrealized ${formatUsd(unrealized)}` : ''}
+          </p>
+          {plan && !review && (
+            <div className="transport">
+              <button type="button" onClick={() => setPlaying((value) => !value)}>
+                {playing ? 'Pauze' : 'Play'}
+              </button>
+              <button type="button" onClick={stepOnce}>
+                Stap
+              </button>
               <fieldset className="choices">
-                <legend>Wat maakte deze trade ongeldig?</legend>
-                {(
-                  [
-                    ['stop', 'De stop'],
-                    ['target', 'De target'],
-                    ['entry', 'De entry'],
-                  ] as const
-                ).map(([value, label]) => (
+                <legend>Snelheid</legend>
+                {([1, 2, 4] as const).map((value) => (
                   <label key={value}>
-                    <input
-                      type="radio"
-                      name="invalidation"
-                      checked={choice === value}
-                      onChange={() => setChoice(value)}
-                    />
-                    {label}
+                    <input type="radio" name="speed" checked={speed === value} onChange={() => setSpeed(value)} />
+                    {value}×
                   </label>
                 ))}
               </fieldset>
-              {parts && (
+              <button
+                type="button"
+                disabled={!position}
+                onClick={() => setReplay((current) => manualClose(current, visible.candles))}
+              >
+                Sluit handmatig
+              </button>
+            </div>
+          )}
+          {replay.note && <p className="meta">{replay.note}</p>}
+          {error && <p className="hint">{error}</p>}
+          <BookPanels
+            book={book}
+            price={mark}
+            onJournal={(text) => setReplay((current) => ({ ...current, player: writeJournal(book, text).player }))}
+            onClose={
+              position && !review
+                ? () => setReplay((current) => manualClose(current, visible.candles))
+                : undefined
+            }
+          />
+        </div>
+        <aside className="desk-side">
+          {!plan && (
+            <OrderTicket
+              cash={STARTING_CASH}
+              mid={lastClose}
+              allowShort={scenario.side === 'short'}
+              allowLeverage={false}
+              lockedSide={scenario.side}
+              requireStop
+              requireTarget
+              presetRisk={1}
+              riskOnly
+              pinned={pin}
+              submitLabel="Plan vastleggen"
+              onDraft={setDraft}
+              onSubmit={(order) => {
+                if (!order.stopLoss || !order.takeProfit) return;
+                const next: Plan = {
+                  side: order.side,
+                  entryKind: order.kind,
+                  limit: order.limit,
+                  stop: order.stopLoss,
+                  target: order.takeProfit,
+                  riskPercent: order.riskPercent as RiskPercent,
+                  quantity: order.quantity,
+                };
+                setPlan(next);
+                setReplay({ ...startReplay(visible.warmup), status: 'live' });
+              }}
+            />
+          )}
+          {review && (
+            <div className="review">
+              <h2>Review</h2>
+              {trade ? (
                 <>
-                  <ul className="score">
-                    <li>Risk discipline <b>{parts.risk}/30</b></li>
-                    <li>Plan <b>{parts.plan}/25</b></li>
-                    <li>Execution <b>{parts.execution}/15</b></li>
-                    <li>Review <b>{parts.review}/15</b></li>
-                    <li>Outcome <b>{parts.outcome}/15</b></li>
-                    <li>Totaal <b data-testid="total">{parts.total}/100</b></li>
-                  </ul>
-                  <p>{coachText(parts)}</p>
-                  <p className="hint">Geslaagd vanaf {PASS_SCORE}. Een hogere score vervangt je vorige.</p>
-                  <button type="button" onClick={finish} disabled={saved}>
-                    Afronden
-                  </button>
-                  {saved && (
-                    <p className="ok">
-                      {parts.total >= PASS_SCORE ? 'Scenario gehaald.' : 'Nog niet gehaald. Je kunt opnieuw.'}{' '}
-                      {parts.total >= PASS_SCORE && next ? (
-                        <a href={`#/scenario/${next.id}`}>Volgend scenario</a>
-                      ) : (
-                        <a href="#/">Overzicht</a>
+                  <p>
+                    {trade.side === 'short' ? 'SHORT' : 'LONG'} · exit {trade.exitReason.replace('_', ' ')} · pnl{' '}
+                    {formatUsd(trade.pnl)}
+                    {parts ? ` · ${formatR(parts.rMultiple)}` : ''}
+                  </p>
+                  <fieldset className="choices">
+                    <legend>Wat maakte deze trade ongeldig?</legend>
+                    {(
+                      [
+                        ['stop', 'De stop'],
+                        ['target', 'De target'],
+                        ['entry', 'De entry'],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <label key={value}>
+                        <input
+                          type="radio"
+                          name="invalidation"
+                          checked={choice === value}
+                          onChange={() => setChoice(value)}
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </fieldset>
+                  {parts && (
+                    <>
+                      <ul className="score">
+                        <li>
+                          Risk discipline <b>{parts.risk}/30</b>
+                        </li>
+                        <li>
+                          Plan <b>{parts.plan}/25</b>
+                        </li>
+                        <li>
+                          Execution <b>{parts.execution}/15</b>
+                        </li>
+                        <li>
+                          Review <b>{parts.review}/15</b>
+                        </li>
+                        <li>
+                          Outcome <b>{parts.outcome}/15</b>
+                        </li>
+                        <li>
+                          Totaal <b data-testid="total">{parts.total}/100</b>
+                        </li>
+                      </ul>
+                      <p>{coachText(parts)}</p>
+                      <p className="hint">Geslaagd vanaf {PASS_SCORE}. Een hogere score vervangt je vorige.</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onProgress(
+                            markScenario(progress, id, {
+                              score: parts.total,
+                              r: parts.rMultiple,
+                              passed: parts.total >= PASS_SCORE,
+                            }),
+                          );
+                          setSaved(true);
+                        }}
+                        disabled={saved}
+                      >
+                        Afronden
+                      </button>
+                      {saved && (
+                        <p className="ok">
+                          {parts.total >= PASS_SCORE ? 'Scenario gehaald.' : 'Nog niet gehaald. Je kunt opnieuw.'}{' '}
+                          {parts.total >= PASS_SCORE && next ? (
+                            <a href={`#/scenario/${next.id}`}>Volgend scenario</a>
+                          ) : (
+                            <a href="#/">Overzicht</a>
+                          )}
+                        </p>
                       )}
-                    </p>
+                    </>
                   )}
                 </>
+              ) : (
+                <>
+                  <p>{replay.note || 'Geen fill.'}</p>
+                  <a href="#/">Overzicht</a>
+                </>
               )}
-            </>
-          ) : (
-            <>
-              <p>{replay.note || 'Geen fill.'}</p>
-              <a href="#/">Overzicht</a>
-            </>
+            </div>
           )}
-        </div>
-      )}
+        </aside>
+      </div>
     </section>
   );
-}
-
-function planIssue(input: {
-  entryKind: 'market' | 'limit';
-  limitCents: number | null;
-  stopCents: number | null;
-  targetCents: number | null;
-  reference: number;
-  quantity: number;
-}): string | null {
-  if (!input.stopCents || !input.targetCents) return 'Vul stop en target in.';
-  if (input.entryKind === 'limit' && !input.limitCents) return 'Vul een limit in.';
-  if (input.stopCents >= input.reference) return 'De stop moet onder de entry.';
-  if (input.targetCents <= input.reference) return 'De target moet boven de entry.';
-  if (input.quantity < 10_000) return 'De size is te klein. Kies een ruimere stop of meer risk.';
-  return null;
 }

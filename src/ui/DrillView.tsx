@@ -1,5 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { dutchError } from '../copy';
 import {
+  drillTask,
   DRILL_COPY,
   nextDrill,
   s1Candles,
@@ -14,16 +16,35 @@ import {
   s4Candles,
   s4Ready,
   s4Support,
+  s5Candles,
   s5HighRisk,
   s5LowRisk,
   type DrillId,
 } from '../content/drills';
-import { STARTING_CASH } from '../engine/trading';
+import { reportStop } from '../engine/feedback';
+import { lastSwingLow } from '../engine/levels';
+import type { Candle } from '../engine/market';
+import {
+  addDrawing,
+  clearDrawings,
+  createBook,
+  placeMarket,
+  protect,
+  undoDrawing,
+  writeJournal,
+  type Book,
+  type DrawingPoint,
+} from '../engine/session';
 import { riskQuantity } from '../engine/sizing';
-import { formatBtc, formatUsd } from '../format';
+import { STARTING_CASH, type Position } from '../engine/trading';
+import { dollarsToCents, formatUsd } from '../format';
 import { drillUnlocked, markDrill, type Progress } from '../progress';
-import { CandleChart } from './CandleChart';
+import { CandleChart, type ChartTool } from './CandleChart';
 import { EquityChart } from './EquityChart';
+import { positionLines } from './lines';
+import { AccountStrip, BookPanels } from './Panels';
+import { OrderTicket, ProtectionEditor } from './Ticket';
+import { DrawingBar } from './FloorView';
 
 export function DrillView({
   id,
@@ -51,12 +72,7 @@ export function DrillView({
       <p className="kicker">{id.toUpperCase()}</p>
       <h1>{copy.title}</h1>
       <p className="lead">{copy.body}</p>
-      <p className="task">{copy.task}</p>
-      <DrillBody
-        id={id}
-        done={done}
-        onDone={() => onProgress(markDrill(progress, id))}
-      />
+      <DrillBody id={id} done={done} onDone={() => onProgress(markDrill(progress, id))} />
       {done && (
         <p className="ok">
           Drill klaar.{' '}
@@ -67,197 +83,363 @@ export function DrillView({
   );
 }
 
-function DrillBody({
-  id,
-  done,
-  onDone,
-}: {
-  id: DrillId;
-  done: boolean;
-  onDone: () => void;
-}) {
-  if (id === 's1') return <StopDrill last={s1Candles[s1Candles.length - 1].close} candles={s1Candles} done={done} onDone={onDone} ready={s1Ready} />;
-  if (id === 's2') return <SizingDrill done={done} onDone={onDone} />;
-  if (id === 's3') return <TrendDrill done={done} onDone={onDone} />;
-  if (id === 's4') return <SupportDrill done={done} onDone={onDone} />;
-  return <RuinDrill done={done} onDone={onDone} />;
+function openLong(candles: Candle[], quantity: number, stop?: number): Book {
+  const bar = candles.length - 1;
+  const mid = candles[bar].close;
+  return placeMarket(
+    createBook(bar),
+    { id: 'drill', side: 'long', quantity, leverage: 1, stopLoss: stop },
+    mid,
+  );
 }
 
-function StopDrill({
-  last,
+function DrillBody({ id, done, onDone }: { id: DrillId; done: boolean; onDone: () => void }) {
+  if (id === 's1') return <StopLesson candles={s1Candles} done={done} onDone={onDone} mode="swing" />;
+  if (id === 's2') return <SizingLesson done={done} onDone={onDone} />;
+  if (id === 's3') return <TrendLesson done={done} onDone={onDone} />;
+  if (id === 's4') return <StopLesson candles={s4Candles} done={done} onDone={onDone} mode="support" />;
+  return <RuinLesson done={done} onDone={onDone} />;
+}
+
+function Desk({
+  book,
+  setBook,
+  candles,
+  task,
+  extras,
+  aside,
+  onPriceClick,
+}: {
+  book: Book;
+  setBook: (book: Book) => void;
+  candles: Candle[];
+  task: string;
+  extras?: { cents?: number; color: string; title: string }[];
+  aside: ReactNode;
+  onPriceClick?: (cents: number) => void;
+}) {
+  const [tool, setTool] = useState<ChartTool>('cursor');
+  const [draftPoint, setDraftPoint] = useState<DrawingPoint | null>(null);
+  const [drawError, setDrawError] = useState<string | null>(null);
+  const bar = Math.min(book.bar, candles.length - 1);
+  const shown = candles.slice(0, bar + 1);
+  const mid = shown[shown.length - 1]?.close ?? 0;
+  const onDrawPoint = (point: DrawingPoint) => {
+    try {
+      if (tool === 'horizontal') setBook(addDrawing(book, { id: `d-${Date.now()}`, kind: 'horizontal', a: point }));
+      else if (!draftPoint) {
+        setDraftPoint(point);
+        return;
+      } else {
+        setBook(addDrawing(book, { id: `d-${Date.now()}`, kind: 'trend', a: draftPoint, b: point }));
+        setDraftPoint(null);
+      }
+      setDrawError(null);
+    } catch (error) {
+      setDrawError(dutchError(error));
+    }
+  };
+  return (
+    <div className="desk">
+      <div className="desk-main">
+        <p className="task" data-testid="task">
+          {task}
+        </p>
+        <AccountStrip book={book} price={mid} />
+        <DrawingBar
+          tool={tool}
+          count={book.drawings.length}
+          onTool={(next) => {
+            setTool(next);
+            setDraftPoint(null);
+          }}
+          onUndo={() => setBook(undoDrawing(book))}
+          onClear={() => setBook(clearDrawings(book))}
+        />
+        <CandleChart
+          candles={shown}
+          lines={positionLines(book.player.position, extras)}
+          drawings={book.drawings}
+          draft={draftPoint}
+          tool={tool}
+          onLineChange={(id, cents) => {
+            const position = book.player.position;
+            if (!position) return;
+            const stop = id === 'stop' ? cents : position.stopLoss;
+            const target = id === 'target' ? cents : position.takeProfit;
+            try {
+              setBook(protect(book, mid, stop, target));
+              setDrawError(null);
+            } catch (error) {
+              setDrawError(dutchError(error));
+            }
+          }}
+          onDrawPoint={onDrawPoint}
+          onPriceClick={onPriceClick}
+        />
+        {drawError && <p className="hint">{drawError}</p>}
+        <BookPanels book={book} price={mid} onJournal={(text) => setBook(writeJournal(book, text))} />
+      </div>
+      <aside className="desk-side">{aside}</aside>
+    </div>
+  );
+}
+
+function StopLesson({
   candles,
   done,
   onDone,
-  ready,
-  support,
+  mode,
 }: {
-  last: number;
-  candles: { time: number; open: number; high: number; low: number; close: number }[];
+  candles: Candle[];
   done: boolean;
   onDone: () => void;
-  ready: (stop: number, last: number) => boolean;
-  support?: number;
+  mode: 'swing' | 'support';
 }) {
-  const [stop, setStop] = useState<number | undefined>(undefined);
-  const lines = useMemo(
-    () => [
-      { cents: stop, color: '#d4775b', title: 'Stop' },
-      { cents: support, color: '#d9d0bc', title: 'Support' },
-    ],
-    [stop, support],
-  );
-  const ok = stop !== undefined && ready(stop, support ? support : last);
+  const taskId: DrillId = mode === 'swing' ? 's1' : 's4';
+  const [book, setBook] = useState(() => openLong(candles, 2_000_000));
+  const [stopText, setStopText] = useState('');
+  const [targetText, setTargetText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const position = book.player.position as Position;
+  const mid = candles[candles.length - 1].close;
+  const typed = dollarsToCents(stopText);
+  const stop = position.stopLoss ?? typed ?? undefined;
+  const report = stop
+    ? reportStop({ side: 'long', entry: position.entry, stop, candles, quantity: position.quantity })
+    : null;
+  const swing = lastSwingLow(candles);
+  const ready =
+    position.stopLoss !== undefined &&
+    (mode === 'swing' ? s1Ready(position.stopLoss, position.entry, candles) : s4Ready(position.stopLoss));
+
+  const apply = (nextStop: number | undefined, nextTarget: number | undefined) => {
+    try {
+      setBook(protect(book, mid, nextStop, nextTarget));
+      setError(null);
+    } catch (caught) {
+      setError(dutchError(caught));
+    }
+  };
+
   return (
-    <>
-      <p className="meta">
-        Laatste close{' '}
-        <strong data-testid="last-close" data-cents={last}>
-          {formatUsd(last)}
-        </strong>
-      </p>
-      <CandleChart
-        candles={candles}
-        lines={lines}
-        onPriceClick={(cents) => setStop(cents)}
-      />
-      <label className="field">
-        Stop (USD)
-        <input
-          inputMode="decimal"
-          value={stop === undefined ? '' : (stop / 100).toFixed(2)}
-          onChange={(event) => {
-            const parsed = Number(event.target.value.replace(',', '.'));
-            setStop(Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 100) : undefined);
-          }}
-        />
-      </label>
-      <button type="button" disabled={!ok || done} onClick={onDone}>
-        Bevestig stop
-      </button>
-    </>
+    <Desk
+      book={book}
+      setBook={setBook}
+      candles={candles}
+      task={drillTask(taskId)}
+      extras={mode === 'support' ? [{ cents: s4Support, color: '#d9d0bc', title: 'Support' }] : []}
+      onPriceClick={(cents) => {
+        setStopText((cents / 100).toFixed(2));
+        apply(cents, position.takeProfit);
+      }}
+      aside={
+        <>
+          <p className="meta">
+            Swing low <strong data-testid="swing" data-cents={swing}>{formatUsd(swing)}</strong>
+            {mode === 'support' ? ` · support ${formatUsd(s4Support)}` : ''}
+          </p>
+          <ProtectionEditor
+            stopText={stopText}
+            targetText={targetText}
+            error={error}
+            onStop={(text) => {
+              setStopText(text);
+              const cents = dollarsToCents(text);
+              if (cents) apply(cents, position.takeProfit);
+            }}
+            onTarget={(text) => {
+              setTargetText(text);
+              const cents = dollarsToCents(text);
+              if (cents) apply(position.stopLoss, cents);
+            }}
+          />
+          {report && (
+            <ul className="score" data-testid="stop-feedback">
+              <li>
+                Afstand <b>{(report.distancePct * 100).toFixed(1).replace('.', ',')}%</b>
+              </li>
+              <li>
+                1R <b>{formatUsd(report.riskCents)}</b>
+              </li>
+              <li>
+                Swing <b>{report.beyondSwing ? 'er voorbij' : 'nog niet voorbij'}</b>
+              </li>
+              <li>
+                Candle range <b>{report.tooTight ? 'te krap' : 'ruim genoeg'}</b>
+              </li>
+            </ul>
+          )}
+          <button type="button" disabled={!ready || done} onClick={onDone}>
+            Bevestig stop
+          </button>
+        </>
+      }
+    />
   );
 }
 
-function SizingDrill({ done, onDone }: { done: boolean; onDone: () => void }) {
-  const [risk, setRisk] = useState<0.5 | 1 | 2>(0.5);
-  const [target, setTarget] = useState<number | undefined>(undefined);
-  const quantity = riskQuantity(STARTING_CASH, s2Last, 'long', 1, s2Stop, risk);
-  const ok = target !== undefined && s2Ready(risk, target);
-  const lines = useMemo(
-    () => [
-      { cents: s2Stop, color: '#d4775b', title: 'Stop' },
-      { cents: target, color: '#8fbf7f', title: 'Target' },
-      { cents: s2Last, color: '#e2a122', title: 'Entry' },
-    ],
-    [target],
-  );
+function SizingLesson({ done, onDone }: { done: boolean; onDone: () => void }) {
+  const [book, setBook] = useState(() => createBook(s2Candles.length - 1));
+  const [openedRisk, setOpenedRisk] = useState<number | null>(null);
+  const position = book.player.position;
+  const expected = riskQuantity(STARTING_CASH, s2Last, 'long', 1, s2Stop, 1);
+  const ready =
+    position?.takeProfit !== undefined &&
+    openedRisk === 1 &&
+    position.quantity === expected &&
+    s2Ready(1, position.takeProfit);
   return (
-    <>
-      <p className="meta">
-        Entry <strong data-testid="last-close" data-cents={s2Last}>{formatUsd(s2Last)}</strong>
-        {' · '}stop {formatUsd(s2Stop)}
-        {' · '}size {formatBtc(quantity)}
-      </p>
-      <CandleChart candles={s2Candles} lines={lines} onPriceClick={setTarget} />
-      <fieldset className="choices">
-        <legend>Risk</legend>
-        {([0.5, 1, 2] as const).map((value) => (
-          <label key={value}>
-            <input
-              type="radio"
-              name="risk"
-              checked={risk === value}
-              onChange={() => setRisk(value)}
-            />
-            {value}%
-          </label>
-        ))}
-      </fieldset>
-      <label className="field">
-        Target (USD)
-        <input
-          inputMode="decimal"
-          value={target === undefined ? '' : (target / 100).toFixed(2)}
-          onChange={(event) => {
-            const parsed = Number(event.target.value.replace(',', '.'));
-            setTarget(Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 100) : undefined);
-          }}
-        />
-      </label>
-      <button type="button" disabled={!ok || done} onClick={onDone}>
-        Bevestig size
-      </button>
-    </>
+    <Desk
+      book={book}
+      setBook={setBook}
+      candles={s2Candles}
+      task={drillTask('s2')}
+      aside={
+        position ? (
+          <>
+            <p className="hint">
+              {ready
+                ? 'De positie staat op 1% risk met een target van minstens 2R.'
+                : 'Open opnieuw via reset van de pagina als de size niet op 1% risk staat, of pas de target aan.'}
+            </p>
+            <button type="button" disabled={!ready || done} onClick={onDone}>
+              Bevestig size
+            </button>
+          </>
+        ) : (
+          <OrderTicket
+            cash={book.player.cash}
+            mid={s2Last}
+            allowShort={false}
+            allowLeverage={false}
+            lockedSide="long"
+            requireStop
+            requireTarget
+            presetStop={s2Stop}
+            lockStop
+            presetRisk={1}
+            riskOnly
+            submitLabel="Open long"
+            onSubmit={(order) => {
+              try {
+                setBook(placeMarket(book, { ...order, stopLoss: s2Stop }, s2Last));
+                setOpenedRisk(order.riskPercent);
+              } catch (error) {
+                setOpenedRisk(null);
+              }
+            }}
+          />
+        )
+      }
+    />
   );
 }
 
-function TrendDrill({ done, onDone }: { done: boolean; onDone: () => void }) {
+function TrendLesson({ done, onDone }: { done: boolean; onDone: () => void }) {
+  const [book, setBook] = useState(() => openLong(s3B, 2_000_000));
   const [choice, setChoice] = useState<'A' | 'B' | null>(null);
+  const [stopText, setStopText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const position = book.player.position!;
+  const mid = s3B[s3B.length - 1].close;
+  const ready =
+    choice === s3Answer &&
+    position.stopLoss !== undefined &&
+    reportStop({
+      side: 'long',
+      entry: position.entry,
+      stop: position.stopLoss,
+      candles: s3B,
+      quantity: position.quantity,
+    }).ok;
   return (
     <>
       <div className="split">
         <div>
           <h2>Grafiek A</h2>
-          <CandleChart candles={s3A} lines={[]} height={240} />
+          <CandleChart candles={s3A} lines={[]} height={220} />
         </div>
         <div>
-          <h2>Grafiek B</h2>
-          <CandleChart candles={s3B} lines={[]} height={240} />
+          <h2>Grafiek B · jouw long</h2>
         </div>
       </div>
-      <fieldset className="choices">
-        <legend>Trend</legend>
-        {(['A', 'B'] as const).map((label) => (
-          <label key={label}>
-            <input
-              type="radio"
-              name="trend"
-              checked={choice === label}
-              onChange={() => setChoice(label)}
+      <Desk
+        book={book}
+        setBook={setBook}
+        candles={s3B}
+        task={drillTask('s3')}
+        aside={
+          <>
+            <fieldset className="choices">
+              <legend>Trend</legend>
+              {(['A', 'B'] as const).map((label) => (
+                <label key={label}>
+                  <input type="radio" name="trend" checked={choice === label} onChange={() => setChoice(label)} />
+                  Grafiek {label}
+                </label>
+              ))}
+            </fieldset>
+            <ProtectionEditor
+              stopText={stopText}
+              targetText=""
+              error={error}
+              onStop={(text) => {
+                setStopText(text);
+                const cents = dollarsToCents(text);
+                if (!cents) return;
+                try {
+                  setBook(protect(book, mid, cents, position.takeProfit));
+                  setError(null);
+                } catch (caught) {
+                  setError(dutchError(caught));
+                }
+              }}
+              onTarget={() => undefined}
             />
-            Grafiek {label}
-          </label>
-        ))}
-      </fieldset>
-      <button type="button" disabled={choice !== s3Answer || done} onClick={onDone}>
-        Bevestig
-      </button>
+            <button type="button" disabled={!ready || done} onClick={onDone}>
+              Bevestig
+            </button>
+          </>
+        }
+      />
     </>
   );
 }
 
-function SupportDrill({ done, onDone }: { done: boolean; onDone: () => void }) {
-  return (
-    <StopDrill
-      last={s4Candles[s4Candles.length - 1].close}
-      candles={s4Candles}
-      done={done}
-      onDone={onDone}
-      ready={(stop) => s4Ready(stop)}
-      support={s4Support}
-    />
-  );
-}
-
-function RuinDrill({ done, onDone }: { done: boolean; onDone: () => void }) {
+function RuinLesson({ done, onDone }: { done: boolean; onDone: () => void }) {
+  const [book, setBook] = useState(() => {
+    const mid = s5Candles[s5Candles.length - 1].close;
+    const stop = Math.round(mid * 0.98);
+    const quantity = Math.max(10_000, riskQuantity(STARTING_CASH, mid, 'long', 1, stop, 1));
+    return openLong(s5Candles, quantity, stop);
+  });
   const [choice, setChoice] = useState<1 | 5 | null>(null);
   return (
-    <>
-      <EquityChart low={s5LowRisk} high={s5HighRisk} />
-      <fieldset className="choices">
-        <legend>Risk</legend>
-        <label>
-          <input type="radio" name="ruin" checked={choice === 1} onChange={() => setChoice(1)} />
-          1% risk
-        </label>
-        <label>
-          <input type="radio" name="ruin" checked={choice === 5} onChange={() => setChoice(5)} />
-          5% risk
-        </label>
-      </fieldset>
-      <button type="button" disabled={choice !== 1 || done} onClick={onDone}>
-        Bevestig
-      </button>
-    </>
+    <Desk
+      book={book}
+      setBook={setBook}
+      candles={s5Candles}
+      task={drillTask('s5')}
+      aside={
+        <>
+          <EquityChart low={s5LowRisk} high={s5HighRisk} />
+          <fieldset className="choices">
+            <legend>Risk</legend>
+            <label>
+              <input type="radio" name="ruin" checked={choice === 1} onChange={() => setChoice(1)} />
+              1% risk
+            </label>
+            <label>
+              <input type="radio" name="ruin" checked={choice === 5} onChange={() => setChoice(5)} />
+              5% risk
+            </label>
+          </fieldset>
+          <button type="button" disabled={choice !== 1 || done} onClick={onDone}>
+            Bevestig
+          </button>
+        </>
+      }
+    />
   );
 }

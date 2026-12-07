@@ -1,5 +1,24 @@
 import { formatUsd } from '../format';
 
+export function EquitySpark({ points }: { points: number[] }) {
+  if (points.length < 2) return null;
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const span = Math.max(1, max - min);
+  const path = points
+    .map((point, index) => {
+      const x = (index / (points.length - 1)) * 120;
+      const y = 28 - ((point - min) / span) * 24;
+      return `${index === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  return (
+    <svg className="spark" viewBox="0 0 120 32" aria-label="Equity">
+      <path d={path} />
+    </svg>
+  );
+}
+
 export function EquityChart({
   low,
   high,
