@@ -19,6 +19,10 @@ export function OrderTicket({
   mid,
   allowShort = true,
   allowLeverage = true,
+  allowLimit = true,
+  maxLeverage = 5,
+  shortLockLabel,
+  limitLockLabel,
   lockedSide,
   requireStop = false,
   requireTarget = false,
@@ -36,6 +40,10 @@ export function OrderTicket({
   mid: number;
   allowShort?: boolean;
   allowLeverage?: boolean;
+  allowLimit?: boolean;
+  maxLeverage?: 1 | 2 | 5;
+  shortLockLabel?: string;
+  limitLockLabel?: string;
   lockedSide?: Side;
   requireStop?: boolean;
   requireTarget?: boolean;
@@ -47,7 +55,9 @@ export function OrderTicket({
   submitLabel: string;
   disabled?: boolean;
   onDraft?: (draft: TicketDraft) => void;
-  onSubmit: (order: OrderInput & { kind: 'market' | 'limit'; riskPercent: RiskPercent }) => void;
+  onSubmit: (
+    order: OrderInput & { kind: 'market' | 'limit'; riskPercent: RiskPercent; sizedByRisk: boolean },
+  ) => void;
 }) {
   const [side, setSide] = useState<Side>(lockedSide ?? 'long');
   const [kind, setKind] = useState<'market' | 'limit'>('market');
@@ -68,6 +78,14 @@ export function OrderTicket({
     if (pinned.stop) setStopText((pinned.stop / 100).toFixed(2));
     if (pinned.target) setTargetText((pinned.target / 100).toFixed(2));
   }, [pinned]);
+
+  useEffect(() => {
+    if (!allowLimit && kind === 'limit') setKind('market');
+  }, [allowLimit, kind]);
+
+  useEffect(() => {
+    if (leverage > maxLeverage) setLeverage(1);
+  }, [leverage, maxLeverage]);
 
   const stopCents = dollarsToCents(stopText);
   const targetCents = dollarsToCents(targetText);
@@ -145,6 +163,7 @@ export function OrderTicket({
           takeProfit: targetCents ?? undefined,
           plan,
           riskPercent,
+          sizedByRisk: sizeMode === 'risk',
         });
       }}
     >
@@ -165,7 +184,7 @@ export function OrderTicket({
           disabled={!allowShort || lockedSide === 'long'}
           onClick={() => setSide('short')}
         >
-          Short
+          {shortLockLabel && !allowShort ? `Short · ${shortLockLabel}` : 'Short'}
         </button>
       </div>
       <p className="hint">
@@ -180,8 +199,14 @@ export function OrderTicket({
           Market
         </label>
         <label>
-          <input type="radio" name="kind" checked={kind === 'limit'} onChange={() => setKind('limit')} />
-          Limit
+          <input
+            type="radio"
+            name="kind"
+            checked={kind === 'limit'}
+            disabled={!allowLimit}
+            onChange={() => setKind('limit')}
+          />
+          Limit{!allowLimit && limitLockLabel ? ` · ${limitLockLabel}` : ''}
         </label>
       </fieldset>
       {kind === 'limit' && (
@@ -193,17 +218,22 @@ export function OrderTicket({
       {allowLeverage && (
         <fieldset className="choices">
           <legend>Leverage</legend>
-          {([1, 2, 5] as const).map((value) => (
-            <label key={value}>
-              <input
-                type="radio"
-                name="leverage"
-                checked={leverage === value}
-                onChange={() => setLeverage(value)}
-              />
-              {value}×
-            </label>
-          ))}
+          {([1, 2, 5] as const).map((value) => {
+            const locked = value > maxLeverage;
+            const lockLabel = value === 5 ? 'level 12' : value === 2 ? 'level 7' : '';
+            return (
+              <label key={value}>
+                <input
+                  type="radio"
+                  name="leverage"
+                  checked={leverage === value}
+                  disabled={locked}
+                  onChange={() => setLeverage(value)}
+                />
+                {value}×{locked ? ` · ${lockLabel}` : ''}
+              </label>
+            );
+          })}
         </fieldset>
       )}
       {!riskOnly && (

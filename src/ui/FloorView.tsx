@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { dutchError } from '../copy';
 import { clearFloor, floorCandles, loadFloor, saveFloor } from '../content/floor';
+import { assertFloorOrder, careerSnapshot, floorTask } from '../engine/career';
+import { awardFloorTrade, type Progress } from '../progress';
 import {
   addDrawing,
   advance,
@@ -23,7 +25,13 @@ import { AccountStrip, BookPanels } from './Panels';
 import { OrderTicket, ProtectionEditor, type TicketDraft } from './Ticket';
 import { FLOOR_START } from '../content/floor';
 
-export function FloorView() {
+export function FloorView({
+  progress,
+  onProgress,
+}: {
+  progress: Progress;
+  onProgress: (next: Progress) => void;
+}) {
   const candles = useMemo(() => floorCandles(), []);
   const [book, setBook] = useState<Book>(() => loadFloor());
   const [tool, setTool] = useState<ChartTool>('cursor');
@@ -35,10 +43,25 @@ export function FloorView() {
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<1 | 2 | 4>(1);
+  const knownTrades = useRef<Set<string> | null>(null);
+  const career = careerSnapshot(progress.career);
+  const gates = career.gates;
 
   useEffect(() => {
     saveFloor(book);
   }, [book]);
+
+  useEffect(() => {
+    const ids = book.player.trades.map((trade) => trade.id);
+    if (!knownTrades.current) {
+      knownTrades.current = new Set(ids);
+      return;
+    }
+    const fresh = book.player.trades.filter((trade) => !knownTrades.current!.has(trade.id));
+    for (const id of ids) knownTrades.current.add(id);
+    if (fresh.length === 0) return;
+    onProgress(fresh.reduce((state, trade) => awardFloorTrade(state, trade), progress));
+  }, [book, onProgress, progress]);
 
   const bar = Math.min(book.bar, candles.length - 1);
   const shown = candles.slice(0, bar + 1);
@@ -114,10 +137,12 @@ export function FloorView() {
 
   return (
     <section className="stage" data-testid="floor">
-      <p className="kicker">Vrij spelen</p>
+      <p className="kicker">
+        Vrij spelen · {career.rank.title} · level {career.level}
+      </p>
       <h1>Trading Floor</h1>
       <p className="task" data-testid="task">
-        Vrije sessie op gesimuleerde BTC. Long of short, market of limit, stop en target op je eigen positie.
+        {floorTask(career.level)}
       </p>
       <div className="desk">
         <div className="desk-main">
@@ -205,15 +230,27 @@ export function FloorView() {
             <OrderTicket
               cash={book.player.cash}
               mid={mid}
+              allowShort={gates.short}
+              allowLeverage
+              allowLimit={gates.limit}
+              maxLeverage={gates.leverage5 ? 5 : gates.leverage2 ? 2 : 1}
+              shortLockLabel="level 5"
+              limitLockLabel="level 10"
               pinned={pin}
               submitLabel={draft?.side === 'short' ? 'Open short' : 'Open long'}
               onDraft={setDraft}
               onSubmit={(order) => {
                 try {
+                  assertFloorOrder(career.level, order);
+                  const tagged = {
+                    ...order,
+                    riskPercent: order.sizedByRisk ? order.riskPercent : undefined,
+                    sizedByRisk: order.sizedByRisk,
+                  };
                   const next =
                     order.kind === 'limit' && order.limit
-                      ? placeLimit(book, { ...order, limit: order.limit })
-                      : placeMarket(book, order, mid);
+                      ? placeLimit(book, { ...tagged, limit: order.limit })
+                      : placeMarket(book, tagged, mid);
                   setBook(next);
                   setError(null);
                   if (order.stopLoss) setStopText((order.stopLoss / 100).toFixed(2));

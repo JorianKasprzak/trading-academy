@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { DrillId } from './content/drills';
+import { careerSnapshot } from './engine/career';
 import { clearProgress, loadProgress, saveProgress, type Progress } from './progress';
+import { CareerView } from './ui/CareerView';
 import { DrillView } from './ui/DrillView';
 import { FloorView } from './ui/FloorView';
 import { HomeView } from './ui/HomeView';
@@ -9,12 +11,14 @@ import { ScenarioView } from './ui/ScenarioView';
 type Route =
   | { name: 'home' }
   | { name: 'floor' }
+  | { name: 'career' }
   | { name: 'drill'; id: DrillId }
   | { name: 'scenario'; id: string };
 
 function parseHash(hash: string): Route {
   const path = hash.replace(/^#/, '') || '/';
   if (path === '/floor') return { name: 'floor' };
+  if (path === '/career') return { name: 'career' };
   const drill = /^\/drill\/(s[1-5])$/.exec(path);
   if (drill) return { name: 'drill', id: drill[1] as DrillId };
   const scenario = /^\/scenario\/([a-z0-9-]+)$/.exec(path);
@@ -32,10 +36,11 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  const update = (next: Progress) => {
+  const update = useCallback((next: Progress) => {
     saveProgress(next);
     setProgress(next);
-  };
+  }, []);
+  const career = careerSnapshot(progress.career);
 
   return (
     <>
@@ -45,12 +50,16 @@ export function App() {
           Trading Academy
         </a>
         <nav className="nav">
+          <a href="#/career" data-testid="career-chip">
+            {career.rank.title} · L{career.level} · {career.xp} XP
+          </a>
           <a href="#/floor">Trading Floor</a>
         </nav>
         <span className="pill">BTC · simulatie</span>
       </header>
       <main>
-        {route.name === 'floor' && <FloorView />}
+        {route.name === 'floor' && <FloorView progress={progress} onProgress={update} />}
+        {route.name === 'career' && <CareerView progress={progress} />}
         {route.name === 'home' && (
           <HomeView
             progress={progress}
