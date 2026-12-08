@@ -26,6 +26,9 @@ export type Position = {
   equityAtEntry: number;
   /** Optional journal line, copied onto the closed trade. */
   plan?: string;
+  /** Set when the ticket sized the order from a risk percent before the fill. */
+  riskPercent?: number;
+  sizedByRisk?: boolean;
 };
 
 export type Trade = Position & {

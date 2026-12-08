@@ -36,6 +36,8 @@ export type WorkingOrder = {
   stopLoss?: number;
   takeProfit?: number;
   plan: string;
+  riskPercent?: number;
+  sizedByRisk?: boolean;
 };
 
 export type Book = {
@@ -56,6 +58,8 @@ export type OrderInput = {
   takeProfit?: number;
   plan?: string;
   limit?: number;
+  riskPercent?: number;
+  sizedByRisk?: boolean;
 };
 
 const MAX_DRAWINGS = 40;
@@ -78,6 +82,18 @@ export function equityStats(samples: number[], markEquity: number) {
   return { peak, drawdown, equity: markEquity };
 }
 
+function tagRisk(player: Player, order: OrderInput): Player {
+  if (!player.position || (order.riskPercent == null && order.sizedByRisk == null)) return player;
+  return {
+    ...player,
+    position: {
+      ...player.position,
+      ...(order.riskPercent != null ? { riskPercent: order.riskPercent } : {}),
+      ...(order.sizedByRisk != null ? { sizedByRisk: order.sizedByRisk } : {}),
+    },
+  };
+}
+
 function withEquity(book: Book, player: Player, price: number, note: string): Book {
   const equity = account(player, price).equity;
   return {
@@ -90,17 +106,20 @@ function withEquity(book: Book, player: Player, price: number, note: string): Bo
 
 export function placeMarket(book: Book, order: OrderInput, mid: number): Book {
   if (book.pending) throw new Error('Cancel the working order first.');
-  const player = buy(
-    book.player,
-    order.quantity,
-    mid,
-    book.bar,
-    order.id,
-    order.side,
-    order.leverage,
-    order.plan ?? '',
-    order.stopLoss,
-    order.takeProfit,
+  const player = tagRisk(
+    buy(
+      book.player,
+      order.quantity,
+      mid,
+      book.bar,
+      order.id,
+      order.side,
+      order.leverage,
+      order.plan ?? '',
+      order.stopLoss,
+      order.takeProfit,
+    ),
+    order,
   );
   return { ...withEquity(book, player, mid, 'Market fill.'), pending: null };
 }
@@ -133,6 +152,8 @@ export function placeLimit(book: Book, order: OrderInput & { limit: number }): B
       stopLoss: order.stopLoss,
       takeProfit: order.takeProfit,
       plan: (order.plan ?? '').trim(),
+      riskPercent: order.riskPercent,
+      sizedByRisk: order.sizedByRisk,
     },
     note: 'Limit staat klaar.',
   };
@@ -231,17 +252,20 @@ export function advance(book: Book, candles: Candle[]): Book {
   for (const price of path) {
     if (!player.position && pending && limitTouched(pending.side, pending.limit, price)) {
       try {
-        player = buy(
-          player,
-          pending.quantity,
-          pending.limit,
-          next,
-          pending.id,
-          pending.side,
-          pending.leverage,
-          pending.plan,
-          pending.stopLoss,
-          pending.takeProfit,
+        player = tagRisk(
+          buy(
+            player,
+            pending.quantity,
+            pending.limit,
+            next,
+            pending.id,
+            pending.side,
+            pending.leverage,
+            pending.plan,
+            pending.stopLoss,
+            pending.takeProfit,
+          ),
+          pending,
         );
         pending = null;
         note = 'Limit fill.';

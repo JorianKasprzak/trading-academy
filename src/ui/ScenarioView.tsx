@@ -15,7 +15,7 @@ import {
 } from '../engine/session';
 import { coachText, scoreClosedTrade } from '../engine/scoring';
 import { formatR, formatUsd } from '../format';
-import { markScenario, PASS_SCORE, scenarioUnlocked, type Progress } from '../progress';
+import { awardScenario, PASS_SCORE, scenarioUnlocked, type Progress } from '../progress';
 import { CandleChart, type ChartTool } from './CandleChart';
 import { DrawingBar } from './FloorView';
 import { positionLines } from './lines';
@@ -377,11 +377,23 @@ function ScenarioSession({
                         type="button"
                         onClick={() => {
                           onProgress(
-                            markScenario(progress, id, {
-                              score: parts.total,
-                              r: parts.rMultiple,
-                              passed: parts.total >= PASS_SCORE,
-                            }),
+                            awardScenario(
+                              progress,
+                              id,
+                              scenario.side,
+                              {
+                                risk: parts.risk,
+                                plan: parts.plan,
+                                execution: parts.execution,
+                                review: parts.review,
+                                outcome: parts.outcome,
+                              },
+                              {
+                                score: parts.total,
+                                r: parts.rMultiple,
+                                passed: parts.total >= PASS_SCORE,
+                              },
+                            ),
                           );
                           setSaved(true);
                         }}

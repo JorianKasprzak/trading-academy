@@ -55,6 +55,8 @@ p { line-height: 1.45; }
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
   padding: 1rem 1.4rem 0;
 }
 .brand {
@@ -105,6 +107,25 @@ main { width: min(1240px, calc(100% - 2rem)); margin: 0 auto; padding: 1.2rem 0 
 .card strong { font-family: var(--serif); font-size: 1.15rem; }
 .card em { margin-top: auto; font-style: normal; color: var(--muted); font-family: var(--mono); font-size: 0.78rem; }
 .card.locked { opacity: 0.55; }
+.bar { height: 8px; background: #2a2e22; border-radius: 99px; overflow: hidden; }
+.bar > span { display: block; height: 100%; background: var(--amber); }
+.levels { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.45rem; }
+.levels li {
+  display: grid;
+  grid-template-columns: 3.2rem 1fr auto;
+  gap: 0.15rem 0.75rem;
+  align-items: baseline;
+  padding: 0.7rem 0.85rem;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.levels li[data-state="current"] { border-color: var(--amber); }
+.levels li[data-state="locked"] { opacity: 0.62; }
+.levels strong { font-family: var(--serif); font-size: 1.05rem; }
+.levels em { font-style: normal; color: var(--muted); font-family: var(--mono); font-size: 0.78rem; }
+.levels small, .levels .unlock { grid-column: 2 / -1; color: var(--muted); }
+.levels .unlock { color: var(--amber); font-family: var(--mono); font-size: 0.78rem; }
 .stage, .panel { display: flex; flex-direction: column; gap: 0.8rem; }
 .chart { width: 100%; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
 .ticket, .transport, .review {

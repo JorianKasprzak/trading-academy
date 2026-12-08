@@ -38,7 +38,8 @@ import {
 import { riskQuantity } from '../engine/sizing';
 import { STARTING_CASH, type Position } from '../engine/trading';
 import { dollarsToCents, formatUsd } from '../format';
-import { drillUnlocked, markDrill, type Progress } from '../progress';
+import { careerSnapshot } from '../engine/career';
+import { awardDrill, drillUnlocked, type Progress } from '../progress';
 import { CandleChart, type ChartTool } from './CandleChart';
 import { EquityChart } from './EquityChart';
 import { positionLines } from './lines';
@@ -58,6 +59,7 @@ export function DrillView({
   const copy = DRILL_COPY[id];
   const done = progress.drills[id] === true;
   const upcoming = nextDrill(id);
+  const career = careerSnapshot(progress.career);
   if (!drillUnlocked(progress, id)) {
     return (
       <section className="panel">
@@ -72,10 +74,10 @@ export function DrillView({
       <p className="kicker">{id.toUpperCase()}</p>
       <h1>{copy.title}</h1>
       <p className="lead">{copy.body}</p>
-      <DrillBody id={id} done={done} onDone={() => onProgress(markDrill(progress, id))} />
+      <DrillBody id={id} done={done} onDone={() => onProgress(awardDrill(progress, id))} />
       {done && (
-        <p className="ok">
-          Drill klaar.{' '}
+        <p className="ok" data-testid="drill-xp">
+          Drill klaar. Loopbaan staat op level {career.level} met {career.xp} XP.{' '}
           {upcoming ? <a href={`#/drill/${upcoming}`}>Naar {upcoming.toUpperCase()}</a> : <a href="#/">Overzicht</a>}
         </p>
       )}

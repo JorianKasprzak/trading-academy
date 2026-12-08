@@ -31,4 +31,6 @@ The dev server and the production build use base path `/trading-academy/` (GitHu
 
 ## Scope
 
-Trading Floor on seeded BTC-like candles, drills S1–S5, 12 scenarios. Dutch interface, English trading terms. Scenarios still require a plan ticket before the fill and score 100 points (risk 30, plan 25, execution 15, review 15, outcome 15). Outcome is compared with random entries that use the same stop distance and size. There is no XP for the number of trades. State stays in `localStorage`.
+Trading Floor on seeded BTC-like candles, drills S1–S5, 12 scenarios, and the 44-level career from the project-alpha prototype. Dutch interface, English trading terms. Scenarios still require a plan ticket before the fill and score 100 points (risk 30, plan 25, execution 15, review 15, outcome 15). Outcome is compared with random entries that use the same stop distance and size.
+
+Career XP uses those same weights. Process (risk set before entry, stop, size inside the risk limit, journal) pays the level's base rate. PnL only fills the outcome slice and cannot outweigh process. The Trading Floor stays open: short unlocks at level 5, 2× at level 7, limit orders at level 10, and 5× at level 12. Progress is `localStorage` key `trading-academy.v2`. A v1 save keeps its drills and scenarios; it does not invent XP.

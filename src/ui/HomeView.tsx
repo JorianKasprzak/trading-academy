@@ -1,5 +1,6 @@
 import { DRILL_COPY, DRILL_ORDER } from '../content/drills';
 import { SCENARIOS } from '../content/scenarios';
+import { careerSnapshot } from '../engine/career';
 import { drillUnlocked, scenarioUnlocked, type Progress } from '../progress';
 
 export function HomeView({
@@ -11,6 +12,7 @@ export function HomeView({
 }) {
   const drillsDone = DRILL_ORDER.filter((id) => progress.drills[id]).length;
   const scenariosDone = SCENARIOS.filter((scenario) => progress.scenarios[scenario.id]?.passed).length;
+  const career = careerSnapshot(progress.career);
   return (
     <div className="home">
       <section className="hero">
@@ -26,7 +28,11 @@ export function HomeView({
           </a>
         </p>
         <p className="meta">
-          {drillsDone}/5 drills · {scenariosDone}/12 scenario&apos;s gehaald
+          {career.rank.title} · level {career.level}/44 · {career.xp} XP · {drillsDone}/5 drills · {scenariosDone}/12
+          scenario&apos;s gehaald
+        </p>
+        <p>
+          <a href="#/career">Loopbaan</a>
         </p>
       </section>
       <section>
