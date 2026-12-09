@@ -1,36 +1,47 @@
-# Trading Academy
+# PROJECT ALPHA
 
-A client-only trading school. The Trading Floor is a BTC simulator: long and short, market and limit orders, isolated leverage, stops and targets on the chart. Drills and scenarios run inside that simulator. Nothing here sends an order or talks to an exchange.
+Trading education through lessons and sustained practice, with $10,000 virtual capital and a synthetic BTC market. This is the original Project Alpha game: landing and callsign, career overview, trading terminal, and handbook. One game, not a menu of drills.
 
-Educational simulation. Not financial advice.
+Educational simulation. No trades involve real financial assets and nothing in the game is financial advice. Prices come from the built-in synthetic market. There is no exchange connection and no API key.
 
-## Stack
+## Run
 
-Vite, React, TypeScript. The engine is integer cents and satoshis, ported from the project-alpha prototype: 5 bps fees, 2 bps adverse spread, stop and target fills, risk-based size. Progress stays in `localStorage`.
-
-Market candles come from `SeededMarketProvider`. Dates on a scenario are hidden metadata so a licensed series can replace the generator later. Prices are scaled. Do not bundle exchange history.
-
-## Scripts
+Node 22+. The dev server and the production build use base path `/trading-academy/` (GitHub Pages project site).
 
 ```bash
 npm ci
 npm test
 npm run dev
-npm run build
-npm run preview
-npm run test:e2e
 ```
 
-The dev server and the production build use base path `/trading-academy/` (GitHub Pages project site). Open `http://127.0.0.1:5173/trading-academy/`.
+Open http://127.0.0.1:5173/trading-academy/ .
 
-`npm run test:e2e` expects a build already in `dist/` (`npm run build` first). Playwright serves `vite preview`.
+```bash
+npm run build
+npm run preview
+```
 
-## Pages
+Preview serves `dist/` at http://127.0.0.1:4173/trading-academy/ .
 
-`.github/workflows/pages.yml` runs the unit tests, builds, and deploys `dist/` with `upload-pages-artifact` and `deploy-pages` on pushes to `main`.
+## GitHub Pages
 
-## Scope
+`.github/workflows/pages.yml` runs `npm ci`, `npm test`, and `npm run build`, then uploads `dist/`.
 
-Trading Floor on seeded BTC-like candles, drills S1–S5, 12 scenarios, and the 44-level career from the project-alpha prototype. Dutch interface, English trading terms. Scenarios still require a plan ticket before the fill and score 100 points (risk 30, plan 25, execution 15, review 15, outcome 15). Outcome is compared with random entries that use the same stop distance and size.
+The prototype kept each player in Cloudflare D1 and advanced the market with a server clock (`720 + floor((now - started) / 1000)`). Pages cannot host that Worker. `lib/local-game.ts` runs the same actions in the browser: the player row is saved under `project-alpha.player` in local storage, and the clock uses that same tick formula with the local time. Screens, career rules, handbook, terminal, and the trade loop are the prototype's.
 
-Career XP uses those same weights. Process (risk set before entry, stop, size inside the risk limit, journal) pays the level's base rate. PnL only fills the outcome slice and cannot outweigh process. The Trading Floor stays open: short unlocks at level 5, 2× at level 7, limit orders at level 10, and 5× at level 12. Progress is `localStorage` key `trading-academy.v2`. A v1 save keeps its drills and scenarios; it does not invent XP.
+A determined person can edit their own saved row. The order path still ignores prices, XP, and levels sent by the page.
+
+## Career rules
+
+- First eligible close: 50 XP. Later closes: 35 XP plus 15 for a net win at level 2, growing with level.
+- Eligibility: hold 12 ticks (seconds), at least $100 exposure, 15 ticks between rewarded closes. Liquidations earn no XP. Increasing size or leverage never increases XP.
+- Lessons award zero XP. Each level needs its theory check, an increasing XP target and multiple mission trades. Eligible trades automatically count for practice; levels 5 and 7 require short/leveraged trades respectively. The lesson remains a level-up requirement. Journals are optional.
+- Levels 1–4 spot BTC. Level 5 short after its lesson. Level 7 2× after liquidation and leverage lessons. Level 12 5×. One position at a time.
+- Isolated teaching model: fixed 5% maintenance, automatic liquidation, no periodic funding, borrow fees or live order book. Stop-loss and take-profit exits run on the same settlement path, with gap handling. Limit orders remain handbook exercises. 0.02% adverse spread and 0.05% fee per fill.
+- Full curriculum: COURSE_ROADMAP.md. Level 44 is course completion, not a real-money certification.
+
+Wallet allocation reserves 0–100% of available cash including entry fees, adjusted for leverage. Percentage orders are resized using the execution price and retain the 1 BTC limit.
+
+Chart tools: horizontal lines, trend lines and rectangular zones anchored to price and time, with Undo/Clear. No XP for drawing.
+
+Every lesson has a plain-English introduction, worked example, and expandable Learn more section. Risk sizing supports 0.5%, 1%, 2%, and custom budgets including estimated execution costs. Protection can be added, edited, or removed on an open trade.
